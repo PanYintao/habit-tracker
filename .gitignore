@@ -1,0 +1,9 @@
+node_modules
+dist
+.vite
+coverage
+*.local
+.DS_Store
+.pnpm-store
+vite_err.txt
+vite_out.txt
