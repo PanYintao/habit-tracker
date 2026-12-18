@@ -1,18 +1,20 @@
 import { Module } from "@nestjs/common";
+import { DatabaseModule } from "../database/database.module";
 import { CompletionsController } from "./completions.controller";
 import { HABIT_STORE } from "./habit-store";
 import { HabitsController } from "./habits.controller";
 import { HabitsService } from "./habits.service";
-import { JsonHabitStore } from "./json-habit.store";
+import { SqliteHabitStore } from "./sqlite-habit.store";
 
 @Module({
+  imports: [DatabaseModule],
   controllers: [HabitsController, CompletionsController],
   providers: [
     HabitsService,
-    JsonHabitStore,
+    SqliteHabitStore,
     {
       provide: HABIT_STORE,
-      useExisting: JsonHabitStore,
+      useExisting: SqliteHabitStore,
     },
   ],
 })

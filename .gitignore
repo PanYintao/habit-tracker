@@ -14,3 +14,7 @@ server/coverage
 .env
 .env.local
 .env.*.local
+server/data/*.sqlite
+server/data/*.sqlite-*
+server/data/*.db
+server/data/*.db-*

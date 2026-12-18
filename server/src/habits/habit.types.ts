@@ -4,12 +4,6 @@ export interface Habit {
   createdAt: string;
 }
 
-export interface TrackerState {
-  version: 1;
-  habits: Habit[];
-  completedByDate: Record<string, string[]>;
-}
-
 export type HabitDomainErrorCode =
   | "INVALID_NAME"
   | "DUPLICATE_NAME"
