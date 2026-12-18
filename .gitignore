@@ -8,3 +8,9 @@ coverage
 vite_err.txt
 vite_out.txt
 核心技术要点.txt
+server/data/*.json
+server/dist
+server/coverage
+.env
+.env.local
+.env.*.local

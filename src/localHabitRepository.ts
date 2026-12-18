@@ -92,6 +92,10 @@ export function createLocalHabitRepository(
   }
 
   return {
+    getSource() {
+      return "local" as const;
+    },
+
     listHabits() {
       return readState((state) => state.habits.map((habit) => ({ ...habit })));
     },
@@ -203,4 +207,3 @@ export function createLocalHabitRepository(
     },
   };
 }
-

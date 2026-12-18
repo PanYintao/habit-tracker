@@ -5,7 +5,12 @@ export type HabitRepositoryErrorCode =
   | "DUPLICATE_NAME"
   | "NOT_FOUND"
   | "INVALID_DATE"
+  | "VALIDATION_ERROR"
+  | "NETWORK_UNAVAILABLE"
+  | "SERVER_ERROR"
   | "STORAGE_UNAVAILABLE";
+
+export type HabitRepositorySource = "local" | "remote" | "cache";
 
 export class HabitRepositoryError extends Error {
   readonly code: HabitRepositoryErrorCode;
@@ -17,7 +22,9 @@ export class HabitRepositoryError extends Error {
   }
 }
 
-export function isHabitRepositoryError(error: unknown): error is HabitRepositoryError {
+export function isHabitRepositoryError(
+  error: unknown,
+): error is HabitRepositoryError {
   return error instanceof HabitRepositoryError;
 }
 
@@ -27,5 +34,10 @@ export interface HabitRepository {
   renameHabit(habitId: string, name: string): Promise<Habit>;
   removeHabit(habitId: string): Promise<void>;
   getCompletions(date: string): Promise<string[]>;
-  setCompletion(habitId: string, date: string, completed: boolean): Promise<void>;
+  setCompletion(
+    habitId: string,
+    date: string,
+    completed: boolean,
+  ): Promise<void>;
+  getSource?(): HabitRepositorySource;
 }

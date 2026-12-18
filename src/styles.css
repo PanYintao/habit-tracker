@@ -966,3 +966,21 @@ button:disabled {
     transform: rotate(360deg);
   }
 }
+
+/* Remote data source states */
+.cache-banner {
+  padding: 12px 15px;
+  margin-bottom: 12px;
+  color: #816124;
+  font-size: 0.82rem;
+  font-weight: 650;
+  line-height: 1.5;
+  background: #fffaf0;
+  border: 1px solid #eedfbd;
+  border-radius: 14px;
+}
+
+.local-dot.source-cache {
+  background: #d29b39;
+  box-shadow: 0 0 0 4px rgba(210, 155, 57, 0.14);
+}

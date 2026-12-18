@@ -3,6 +3,7 @@ import { getLocalDateKey } from "./date";
 import {
   isHabitRepositoryError,
   type HabitRepository,
+  type HabitRepositorySource,
 } from "./habitRepository";
 import {
   getHabitNameFormatError,
@@ -88,6 +89,12 @@ function getRepositoryErrorMessage(error: unknown): string {
         return "这个习惯已经不存在了，请刷新后重试";
       case "INVALID_DATE":
         return "日期状态异常，请刷新页面后重试";
+      case "VALIDATION_ERROR":
+        return "提交的数据格式不正确，请检查后重试";
+      case "NETWORK_UNAVAILABLE":
+        return "无法连接服务器，请确认后端已经启动";
+      case "SERVER_ERROR":
+        return "服务器暂时无法处理请求，请稍后重试";
       case "STORAGE_UNAVAILABLE":
         return "浏览器暂时无法保存数据，请检查存储权限";
     }
@@ -130,6 +137,9 @@ function App({ repository: providedRepository }: AppProps = {}) {
     () => new Set(),
   );
   const [reloadKey, setReloadKey] = useState(0);
+  const [dataSource, setDataSource] = useState<HabitRepositorySource | null>(
+    () => repository.getSource?.() ?? null,
+  );
 
   useEffect(() => {
     let isActive = true;
@@ -145,9 +155,11 @@ function App({ repository: providedRepository }: AppProps = {}) {
         if (!isActive) return;
         setHabits(nextHabits);
         setCompletedIds(nextCompletedIds);
+        setDataSource(repository.getSource?.() ?? null);
       })
       .catch((error: unknown) => {
         if (!isActive) return;
+        setDataSource(repository.getSource?.() ?? null);
         setLoadError(getRepositoryErrorMessage(error));
       })
       .finally(() => {
@@ -218,10 +230,12 @@ function App({ repository: providedRepository }: AppProps = {}) {
 
     try {
       const habit = await repository.addHabit(name);
+      setDataSource(repository.getSource?.() ?? null);
       setHabits((current) => [...current, habit]);
       setHabitName("");
       return true;
     } catch (error: unknown) {
+      setDataSource(repository.getSource?.() ?? null);
       setHabitName(rawName);
       setInputError(getRepositoryErrorMessage(error));
       return false;
@@ -253,7 +267,9 @@ function App({ repository: providedRepository }: AppProps = {}) {
 
     try {
       await repository.setCompletion(habitId, today, shouldBeCompleted);
+      setDataSource(repository.getSource?.() ?? null);
     } catch (error: unknown) {
+      setDataSource(repository.getSource?.() ?? null);
       setCompletedIds((current) => {
         const next = new Set(current);
 
@@ -306,6 +322,7 @@ function App({ repository: providedRepository }: AppProps = {}) {
 
     try {
       const updatedHabit = await repository.renameHabit(habitId, name);
+      setDataSource(repository.getSource?.() ?? null);
       setHabits((current) =>
         current.map((habit) =>
           habit.id === habitId ? updatedHabit : habit,
@@ -313,6 +330,7 @@ function App({ repository: providedRepository }: AppProps = {}) {
       );
       cancelEditing();
     } catch (error: unknown) {
+      setDataSource(repository.getSource?.() ?? null);
       setEditError(getRepositoryErrorMessage(error));
     } finally {
       setIsRenaming(false);
@@ -333,6 +351,7 @@ function App({ repository: providedRepository }: AppProps = {}) {
 
     try {
       await repository.removeHabit(habit.id);
+      setDataSource(repository.getSource?.() ?? null);
       setHabits((current) => current.filter((item) => item.id !== habit.id));
       setCompletedIds((current) => current.filter((id) => id !== habit.id));
 
@@ -340,6 +359,7 @@ function App({ repository: providedRepository }: AppProps = {}) {
         cancelEditing();
       }
     } catch (error: unknown) {
+      setDataSource(repository.getSource?.() ?? null);
       setActionError(getRepositoryErrorMessage(error));
     } finally {
       removePendingHabit(habit.id);
@@ -417,6 +437,12 @@ function App({ repository: providedRepository }: AppProps = {}) {
             </div>
             <span className="habit-total">{totalCount} 项</span>
           </div>
+
+          {dataSource === "cache" && (
+            <div className="cache-banner" role="status">
+              服务器暂时不可用，当前显示上次缓存的数据；修改操作需要服务器恢复后可用。
+            </div>
+          )}
 
           {actionError && (
             <div className="data-error-banner" role="alert">
@@ -637,8 +663,12 @@ function App({ repository: providedRepository }: AppProps = {}) {
       </main>
 
       <footer className="app-footer">
-        <span className="local-dot" aria-hidden="true" />
-        记录仅保存在当前浏览器，不会上传到网络
+        <span className={`local-dot source-${dataSource ?? "local"}`} aria-hidden="true" />
+        {dataSource === "remote"
+          ? "已连接服务器，数据会保存到后端"
+          : dataSource === "cache"
+            ? "当前显示缓存的只读数据"
+            : "记录仅保存在当前浏览器"}
       </footer>
     </div>
   );
