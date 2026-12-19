@@ -5,7 +5,7 @@ import {
 } from "./habitRepository";
 import type { Habit } from "./types";
 
-const CACHE_KEY = "habit-tracker:api-cache:v1";
+const CACHE_KEY_PREFIX = "habit-tracker:api-cache:v1:";
 
 interface CacheState {
   version: 1;
@@ -21,11 +21,11 @@ function createEmptyCache(): CacheState {
   };
 }
 
-function readCache(storage: Storage | null): CacheState | null {
+function readCache(storage: Storage | null, cacheKey: string): CacheState | null {
   if (!storage) return null;
 
   try {
-    const rawValue = storage.getItem(CACHE_KEY);
+    const rawValue = storage.getItem(cacheKey);
     if (!rawValue) return null;
 
     const parsed = JSON.parse(rawValue) as Partial<CacheState>;
@@ -49,11 +49,11 @@ function readCache(storage: Storage | null): CacheState | null {
   }
 }
 
-function writeCache(storage: Storage | null, state: CacheState): void {
+function writeCache(storage: Storage | null, cacheKey: string, state: CacheState): void {
   if (!storage) return;
 
   try {
-    storage.setItem(CACHE_KEY, JSON.stringify(state));
+    storage.setItem(cacheKey, JSON.stringify(state));
   } catch {
     // The remote repository remains usable when the optional cache is unavailable.
   }
@@ -69,12 +69,15 @@ function canUseCache(error: unknown): boolean {
 export function createCachedHabitRepository(
   remoteRepository: HabitRepository,
   storage: Storage | null,
+  cacheNamespace = "default",
 ): HabitRepository {
   let source: HabitRepositorySource = "remote";
+  // 缓存键包含用户命名空间，避免同一浏览器切换账号时读取上一个用户的数据。
+  const cacheKey = `${CACHE_KEY_PREFIX}${encodeURIComponent(cacheNamespace)}`;
 
   function updateCache(operation: (state: CacheState) => CacheState): void {
-    const current = readCache(storage) ?? createEmptyCache();
-    writeCache(storage, operation(current));
+    const current = readCache(storage, cacheKey) ?? createEmptyCache();
+    writeCache(storage, cacheKey, operation(current));
   }
 
   return {
@@ -89,7 +92,7 @@ export function createCachedHabitRepository(
         updateCache((cache) => ({ ...cache, habits }));
         return habits;
       } catch (error: unknown) {
-        const cache = readCache(storage);
+        const cache = readCache(storage, cacheKey);
 
         if (canUseCache(error) && cache) {
           source = "cache";
@@ -157,7 +160,7 @@ export function createCachedHabitRepository(
         }));
         return completedHabitIds;
       } catch (error: unknown) {
-        const cache = readCache(storage);
+        const cache = readCache(storage, cacheKey);
 
         if (canUseCache(error) && cache) {
           source = "cache";

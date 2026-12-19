@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import type { AuthUser } from "./authClient";
 import { getLocalDateKey } from "./date";
 import {
   isHabitRepositoryError,
@@ -17,6 +18,8 @@ const QUICK_SUGGESTIONS = ["喝水", "运动", "阅读"];
 
 interface AppProps {
   repository?: HabitRepository;
+  currentUser?: AuthUser;
+  onLogout?: () => Promise<void> | void;
 }
 
 function CheckIcon() {
@@ -97,6 +100,12 @@ function getRepositoryErrorMessage(error: unknown): string {
         return "服务器暂时无法处理请求，请稍后重试";
       case "STORAGE_UNAVAILABLE":
         return "浏览器暂时无法保存数据，请检查存储权限";
+      case "UNAUTHENTICATED":
+        return "登录状态已失效，请重新登录";
+      case "FORBIDDEN":
+        return "当前账号没有执行这个操作的权限";
+      case "RATE_LIMITED":
+        return "操作太频繁，请稍后再试";
     }
   }
 
@@ -115,7 +124,11 @@ function toggleIdInSet(ids: Set<string>, habitId: string): Set<string> {
   return nextIds;
 }
 
-function App({ repository: providedRepository }: AppProps = {}) {
+function App({
+  repository: providedRepository,
+  currentUser,
+  onLogout,
+}: AppProps = {}) {
   const repository = useMemo(
     () => providedRepository ?? createLocalHabitRepository(),
     [providedRepository],
@@ -133,6 +146,7 @@ function App({ repository: providedRepository }: AppProps = {}) {
   const [actionError, setActionError] = useState("");
   const [isAdding, setIsAdding] = useState(false);
   const [isRenaming, setIsRenaming] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [pendingHabitIds, setPendingHabitIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -371,6 +385,20 @@ function App({ repository: providedRepository }: AppProps = {}) {
     setReloadKey((current) => current + 1);
   };
 
+  const handleLogout = async () => {
+    if (!onLogout || isLoggingOut) return;
+
+    setIsLoggingOut(true);
+    setActionError("");
+
+    try {
+      await onLogout();
+    } catch {
+      setActionError("退出登录失败，请稍后再试");
+      setIsLoggingOut(false);
+    }
+  };
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -383,7 +411,24 @@ function App({ repository: providedRepository }: AppProps = {}) {
             <p className="brand-name">今日习惯</p>
           </div>
         </div>
-        <div className="date-pill">{dateLabel}</div>
+        <div className="topbar-actions">
+          <div className="date-pill">{dateLabel}</div>
+          {currentUser && onLogout && (
+            <div className="account-box">
+              <span className="account-email" title={currentUser.email}>
+                {currentUser.email}
+              </span>
+              <button
+                type="button"
+                className="logout-button"
+                onClick={() => void handleLogout()}
+                disabled={isLoggingOut}
+              >
+                {isLoggingOut ? "退出中..." : "退出"}
+              </button>
+            </div>
+          )}
+        </div>
       </header>
 
       <main>

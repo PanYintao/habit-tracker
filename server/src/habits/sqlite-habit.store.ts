@@ -36,25 +36,33 @@ function isUniqueConstraintError(error: unknown): boolean {
 export class SqliteHabitStore implements HabitStore {
   constructor(private readonly database: SqliteDatabase) {}
 
-  async listHabits(): Promise<Habit[]> {
+  async listHabits(userId: string): Promise<Habit[]> {
     const rows = this.database.connection
       .prepare(
-        "SELECT id, name, created_at FROM habits ORDER BY created_at ASC, id ASC",
+        `SELECT id, name, created_at
+         FROM habits
+         WHERE user_id = ?
+         ORDER BY created_at ASC, id ASC`,
       )
-      .all() as unknown as HabitRow[];
+      .all(userId) as unknown as HabitRow[];
 
     return rows.map(mapHabitRow);
   }
 
-  async insertHabit(habit: Habit, nameKey: string): Promise<Habit> {
+  async insertHabit(
+    userId: string,
+    habit: Habit,
+    nameKey: string,
+  ): Promise<Habit> {
     try {
       this.database.connection
         .prepare(
-          "INSERT INTO habits (id, name, name_key, created_at) VALUES (?, ?, ?, ?)",
+          `INSERT INTO habits (id, user_id, name, name_key, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
         )
-        .run(habit.id, habit.name, nameKey, habit.createdAt);
+        .run(habit.id, userId, habit.name, nameKey, habit.createdAt);
     } catch (error: unknown) {
-      // 数据库唯一约束是重名判断的最终防线，应用层检查不能替代它。
+      // 唯一约束按 (user_id, name_key) 生效，不同用户可拥有同名习惯。
       if (isUniqueConstraintError(error)) {
         throw new HabitDomainError("DUPLICATE_NAME");
       }
@@ -66,6 +74,7 @@ export class SqliteHabitStore implements HabitStore {
   }
 
   async updateHabitName(
+    userId: string,
     habitId: string,
     name: string,
     nameKey: string,
@@ -75,10 +84,12 @@ export class SqliteHabitStore implements HabitStore {
         .prepare(
           `UPDATE habits
            SET name = ?, name_key = ?
-           WHERE id = ?
+           WHERE id = ? AND user_id = ?
            RETURNING id, name, created_at`,
         )
-        .get(name, nameKey, habitId) as unknown as HabitRow | undefined;
+        .get(name, nameKey, habitId, userId) as unknown as
+        | HabitRow
+        | undefined;
 
       return row ? mapHabitRow(row) : null;
     } catch (error: unknown) {
@@ -90,41 +101,48 @@ export class SqliteHabitStore implements HabitStore {
     }
   }
 
-  async deleteHabit(habitId: string): Promise<boolean> {
-    // 完成记录通过外键 ON DELETE CASCADE 与习惯在同一条语句中原子删除。
+  async deleteHabit(userId: string, habitId: string): Promise<boolean> {
+    // 归属条件放在同一条 DELETE 中，无法借 ID 删除其他用户的习惯。
     const deletedRow = this.database.connection
-      .prepare("DELETE FROM habits WHERE id = ? RETURNING id")
-      .get(habitId);
+      .prepare(
+        "DELETE FROM habits WHERE id = ? AND user_id = ? RETURNING id",
+      )
+      .get(habitId, userId);
 
     return Boolean(deletedRow);
   }
 
-  async getCompletions(date: string): Promise<string[]> {
+  async getCompletions(userId: string, date: string): Promise<string[]> {
+    // 完成记录不重复存 user_id，而是通过所属习惯统一做用户隔离。
     const rows = this.database.connection
       .prepare(
-        `SELECT habit_id
-         FROM completions
-         WHERE date = ?
-         ORDER BY completed_at ASC, habit_id ASC`,
+        `SELECT c.habit_id
+         FROM completions c
+         JOIN habits h ON h.id = c.habit_id
+         WHERE c.date = ? AND h.user_id = ?
+         ORDER BY c.completed_at ASC, c.habit_id ASC`,
       )
-      .all(date) as unknown as CompletionRow[];
+      .all(date, userId) as unknown as CompletionRow[];
 
     return rows.map((row) => row.habit_id);
   }
 
   async setCompletion(
+    userId: string,
     habitId: string,
     date: string,
     completed: boolean,
     changedAt: string,
   ): Promise<boolean> {
-    // 存在性检查与写入必须处于同一事务，避免并发删除习惯后留下孤儿记录。
+    // 存在性与归属检查、完成写入处于同一事务，避免越权和孤儿数据。
     return this.database.transaction(() => {
-      const habitExists = this.database.connection
-        .prepare("SELECT 1 AS present FROM habits WHERE id = ?")
-        .get(habitId);
+      const ownedHabit = this.database.connection
+        .prepare(
+          "SELECT 1 AS present FROM habits WHERE id = ? AND user_id = ?",
+        )
+        .get(habitId, userId);
 
-      if (!habitExists) {
+      if (!ownedHabit) {
         return false;
       }
 

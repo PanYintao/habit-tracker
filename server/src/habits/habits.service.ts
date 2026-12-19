@@ -26,11 +26,11 @@ function assertValidDate(date: string): void {
 export class HabitsService {
   constructor(@Inject(HABIT_STORE) private readonly store: HabitStore) {}
 
-  listHabits(): Promise<Habit[]> {
-    return this.store.listHabits();
+  listHabits(userId: string): Promise<Habit[]> {
+    return this.store.listHabits(userId);
   }
 
-  addHabit(rawName: string): Promise<Habit> {
+  addHabit(userId: string, rawName: string): Promise<Habit> {
     const name = normalizeHabitName(rawName);
     assertValidName(name);
 
@@ -40,14 +40,23 @@ export class HabitsService {
       createdAt: new Date().toISOString(),
     };
 
-    return this.store.insertHabit(habit, createHabitNameKey(name));
+    return this.store.insertHabit(
+      userId,
+      habit,
+      createHabitNameKey(name),
+    );
   }
 
-  async renameHabit(habitId: string, rawName: string): Promise<Habit> {
+  async renameHabit(
+    userId: string,
+    habitId: string,
+    rawName: string,
+  ): Promise<Habit> {
     const name = normalizeHabitName(rawName);
     assertValidName(name);
 
     const updatedHabit = await this.store.updateHabitName(
+      userId,
       habitId,
       name,
       createHabitNameKey(name),
@@ -60,20 +69,21 @@ export class HabitsService {
     return updatedHabit;
   }
 
-  async removeHabit(habitId: string): Promise<void> {
-    const removed = await this.store.deleteHabit(habitId);
+  async removeHabit(userId: string, habitId: string): Promise<void> {
+    const removed = await this.store.deleteHabit(userId, habitId);
 
     if (!removed) {
       throw new HabitDomainError("NOT_FOUND");
     }
   }
 
-  async getCompletions(date: string): Promise<string[]> {
+  async getCompletions(userId: string, date: string): Promise<string[]> {
     assertValidDate(date);
-    return this.store.getCompletions(date);
+    return this.store.getCompletions(userId, date);
   }
 
   async setCompletion(
+    userId: string,
     habitId: string,
     date: string,
     completed: boolean,
@@ -81,6 +91,7 @@ export class HabitsService {
     assertValidDate(date);
 
     const updated = await this.store.setCompletion(
+      userId,
       habitId,
       date,
       completed,

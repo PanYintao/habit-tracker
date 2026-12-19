@@ -6,6 +6,11 @@ import {
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import {
+  DISABLED_PASSWORD_HASH,
+  LEGACY_OWNER_EMAIL_KEY,
+  LEGACY_OWNER_ID,
+} from "../auth/auth.constants";
 import { createHabitNameKey } from "../habits/habit-rules";
 import { readLegacyJsonState } from "./legacy-json.reader";
 
@@ -141,8 +146,29 @@ export class SqliteDatabase implements OnModuleDestroy {
 
     // 旧数据的习惯、完成记录和导入标记必须同成同败，避免下次启动重复导入。
     this.transaction(() => {
+      const existingOwner = this.connection
+        .prepare("SELECT 1 AS present FROM users WHERE id = ?")
+        .get(LEGACY_OWNER_ID);
+
+      if (!existingOwner) {
+        // 新数据库先执行结构迁移、再导入旧 JSON，因此这里补建不可登录的占位用户。
+        this.connection
+          .prepare(
+            `INSERT INTO users (id, email, email_key, password_hash, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .run(
+            LEGACY_OWNER_ID,
+            LEGACY_OWNER_EMAIL_KEY,
+            LEGACY_OWNER_EMAIL_KEY,
+            DISABLED_PASSWORD_HASH,
+            importedAt,
+          );
+      }
+
       const insertHabit = this.connection.prepare(
-        "INSERT INTO habits (id, name, name_key, created_at) VALUES (?, ?, ?, ?)",
+        `INSERT INTO habits (id, user_id, name, name_key, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
       );
       const insertCompletion = this.connection.prepare(
         `INSERT INTO completions (habit_id, date, completed_at)
@@ -153,6 +179,7 @@ export class SqliteDatabase implements OnModuleDestroy {
       for (const habit of legacyState.habits) {
         insertHabit.run(
           habit.id,
+          LEGACY_OWNER_ID,
           habit.name,
           createHabitNameKey(habit.name),
           habit.createdAt,

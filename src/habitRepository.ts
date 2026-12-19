@@ -8,7 +8,10 @@ export type HabitRepositoryErrorCode =
   | "VALIDATION_ERROR"
   | "NETWORK_UNAVAILABLE"
   | "SERVER_ERROR"
-  | "STORAGE_UNAVAILABLE";
+  | "STORAGE_UNAVAILABLE"
+  | "UNAUTHENTICATED"
+  | "FORBIDDEN"
+  | "RATE_LIMITED";
 
 export type HabitRepositorySource = "local" | "remote" | "cache";
 

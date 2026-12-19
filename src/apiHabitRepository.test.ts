@@ -42,6 +42,7 @@ describe("api habit repository", () => {
       1,
       "http://localhost:3000/api/habits",
       expect.objectContaining({
+        credentials: "include",
         headers: expect.objectContaining({
           "Content-Type": "application/json",
         }),
@@ -84,6 +85,27 @@ describe("api habit repository", () => {
   });
 
   it("maps API and network failures to typed repository errors", async () => {
+    const onUnauthorized = vi.fn();
+    const unauthorizedRepository = createApiHabitRepository({
+      baseUrl: "http://localhost:3000/api",
+      fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(
+        jsonResponse(
+          {
+            error: {
+              code: "UNAUTHENTICATED",
+              message: "请先登录",
+            },
+          },
+          401,
+        ),
+      ),
+      onUnauthorized,
+    });
+
+    await expect(unauthorizedRepository.listHabits()).rejects.toMatchObject({
+      code: "UNAUTHENTICATED",
+    });
+    expect(onUnauthorized).toHaveBeenCalledOnce();
     const duplicateFetch = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(

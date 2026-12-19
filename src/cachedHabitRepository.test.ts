@@ -64,6 +64,37 @@ describe("cached habit repository", () => {
     await expect(repository.listHabits()).resolves.toEqual([habit]);
   });
 
+  it("isolates cached snapshots by user namespace", async () => {
+    const firstRemote = createRemoteRepository();
+    const firstUserRepository = createCachedHabitRepository(
+      firstRemote,
+      window.localStorage,
+      "user-a",
+    );
+    await firstUserRepository.listHabits();
+
+    const secondRemote = createRemoteRepository();
+    vi.mocked(secondRemote.listHabits).mockRejectedValue(
+      new HabitRepositoryError("NETWORK_UNAVAILABLE"),
+    );
+    const secondUserRepository = createCachedHabitRepository(
+      secondRemote,
+      window.localStorage,
+      "user-b",
+    );
+
+    await expect(secondUserRepository.listHabits()).rejects.toMatchObject({
+      code: "NETWORK_UNAVAILABLE",
+    });
+    await expect(
+      createCachedHabitRepository(
+        firstRemote,
+        window.localStorage,
+        "user-a",
+      ).listHabits(),
+    ).resolves.toEqual([habit]);
+  });
+
   it("updates the cache after successful remote writes", async () => {
     const remote = createRemoteRepository();
     const repository = createCachedHabitRepository(remote, window.localStorage);

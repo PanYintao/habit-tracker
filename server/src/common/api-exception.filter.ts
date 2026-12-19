@@ -7,6 +7,7 @@ import {
   Logger,
 } from "@nestjs/common";
 import type { Response } from "express";
+import { AuthDomainError } from "../auth/auth.types";
 import { HabitDomainError } from "../habits/habit.types";
 
 interface ApiErrorBody {
@@ -16,11 +17,30 @@ interface ApiErrorBody {
   };
 }
 
-function mapDomainError(error: HabitDomainError): {
+interface MappedError {
   status: number;
   code: string;
   message: string;
-} {
+}
+
+function mapAuthError(error: AuthDomainError): MappedError {
+  switch (error.code) {
+    case "EMAIL_TAKEN":
+      return {
+        status: HttpStatus.CONFLICT,
+        code: "EMAIL_TAKEN",
+        message: "这个邮箱已经注册",
+      };
+    case "INVALID_CREDENTIALS":
+      return {
+        status: HttpStatus.UNAUTHORIZED,
+        code: "INVALID_CREDENTIALS",
+        message: "邮箱或密码错误",
+      };
+  }
+}
+
+function mapHabitError(error: HabitDomainError): MappedError {
   switch (error.code) {
     case "INVALID_NAME":
       return {
@@ -49,6 +69,23 @@ function mapDomainError(error: HabitDomainError): {
   }
 }
 
+function getHttpErrorCode(status: number): string {
+  switch (status) {
+    case HttpStatus.BAD_REQUEST:
+      return "VALIDATION_ERROR";
+    case HttpStatus.UNAUTHORIZED:
+      return "UNAUTHENTICATED";
+    case HttpStatus.FORBIDDEN:
+      return "FORBIDDEN";
+    case HttpStatus.NOT_FOUND:
+      return "NOT_FOUND";
+    case HttpStatus.TOO_MANY_REQUESTS:
+      return "RATE_LIMITED";
+    default:
+      return "HTTP_ERROR";
+  }
+}
+
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(ApiExceptionFilter.name);
@@ -58,12 +95,14 @@ export class ApiExceptionFilter implements ExceptionFilter {
     let body: ApiErrorBody;
     let status: number;
 
-    if (exception instanceof HabitDomainError) {
-      const mapped = mapDomainError(exception);
+    if (exception instanceof AuthDomainError) {
+      const mapped = mapAuthError(exception);
       status = mapped.status;
-      body = {
-        error: { code: mapped.code, message: mapped.message },
-      };
+      body = { error: { code: mapped.code, message: mapped.message } };
+    } else if (exception instanceof HabitDomainError) {
+      const mapped = mapHabitError(exception);
+      status = mapped.status;
+      body = { error: { code: mapped.code, message: mapped.message } };
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       const exceptionResponse = exception.getResponse();
@@ -71,14 +110,14 @@ export class ApiExceptionFilter implements ExceptionFilter {
         typeof exceptionResponse === "string"
           ? exceptionResponse
           : Array.isArray((exceptionResponse as { message?: unknown }).message)
-            ? ((exceptionResponse as { message: string[] }).message.join("；"))
+            ? (exceptionResponse as { message: string[] }).message.join("；")
             : typeof (exceptionResponse as { message?: unknown }).message === "string"
               ? (exceptionResponse as { message: string }).message
               : exception.message;
 
       body = {
         error: {
-          code: status === HttpStatus.BAD_REQUEST ? "VALIDATION_ERROR" : "HTTP_ERROR",
+          code: getHttpErrorCode(status),
           message,
         },
       };

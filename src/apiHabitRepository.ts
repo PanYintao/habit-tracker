@@ -15,6 +15,7 @@ interface ApiErrorPayload {
 interface ApiHabitRepositoryOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  onUnauthorized?: () => void;
 }
 
 interface CompletionsResponse {
@@ -29,6 +30,9 @@ function mapApiErrorCode(code: unknown): HabitRepositoryErrorCode {
     case "NOT_FOUND":
     case "INVALID_DATE":
     case "VALIDATION_ERROR":
+    case "UNAUTHENTICATED":
+    case "FORBIDDEN":
+    case "RATE_LIMITED":
       return code;
     default:
       return "SERVER_ERROR";
@@ -46,6 +50,7 @@ async function readErrorPayload(response: Response): Promise<ApiErrorPayload> {
 export function createApiHabitRepository({
   baseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000/api",
   fetchImpl = globalThis.fetch.bind(globalThis),
+  onUnauthorized,
 }: ApiHabitRepositoryOptions = {}): HabitRepository {
   const normalizedBaseUrl = baseUrl.replace(/\/$/, "");
 
@@ -55,6 +60,7 @@ export function createApiHabitRepository({
     try {
       response = await fetchImpl(`${normalizedBaseUrl}${path}`, {
         ...init,
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
           ...init.headers,
@@ -65,6 +71,10 @@ export function createApiHabitRepository({
     }
 
     if (!response.ok) {
+      if (response.status === 401) {
+        onUnauthorized?.();
+      }
+
       const payload = await readErrorPayload(response);
       throw new HabitRepositoryError(mapApiErrorCode(payload.error?.code));
     }
