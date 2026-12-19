@@ -4,17 +4,17 @@ import { CompletionsController } from "./completions.controller";
 import { HABIT_STORE } from "./habit-store";
 import { HabitsController } from "./habits.controller";
 import { HabitsService } from "./habits.service";
-import { SqliteHabitStore } from "./sqlite-habit.store";
+import { PostgresHabitStore } from "./postgres-habit.store";
 
 @Module({
   imports: [DatabaseModule],
   controllers: [HabitsController, CompletionsController],
   providers: [
     HabitsService,
-    SqliteHabitStore,
+    PostgresHabitStore,
     {
       provide: HABIT_STORE,
-      useExisting: SqliteHabitStore,
+      useExisting: PostgresHabitStore,
     },
   ],
 })

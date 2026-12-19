@@ -56,11 +56,11 @@ export class AuthController {
   @Public()
   @HttpCode(204)
   @Post("logout")
-  logout(
+  async logout(
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
-  ): void {
-    this.authService.logout(readSessionToken(request));
+  ): Promise<void> {
+    await this.authService.logout(readSessionToken(request));
     clearSessionCookie(response);
   }
 

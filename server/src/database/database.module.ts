@@ -1,9 +1,9 @@
 import { Global, Module } from "@nestjs/common";
-import { SqliteDatabase } from "./sqlite-database.service";
+import { PostgresDatabase } from "./postgres-database.service";
 
 @Global()
 @Module({
-  providers: [SqliteDatabase],
-  exports: [SqliteDatabase],
+  providers: [PostgresDatabase],
+  exports: [PostgresDatabase],
 })
 export class DatabaseModule {}

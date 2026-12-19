@@ -1,12 +1,9 @@
 import { Injectable } from "@nestjs/common";
 import * as argon2 from "argon2";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { SqliteDatabase } from "../database/sqlite-database.service";
-import {
-  DISABLED_PASSWORD_HASH,
-  LEGACY_OWNER_ID,
-  SESSION_TTL_MS,
-} from "./auth.constants";
+import type { PoolClient } from "pg";
+import { PostgresDatabase } from "../database/postgres-database.service";
+import { SESSION_TTL_MS } from "./auth.constants";
 import {
   AuthDomainError,
   type AuthenticatedUser,
@@ -19,7 +16,7 @@ interface UserRow {
 }
 
 interface SessionUserRow extends UserRow {
-  last_seen_at: string;
+  last_seen_at: Date;
 }
 
 export interface CreatedSession {
@@ -32,9 +29,8 @@ function isUniqueConstraintError(error: unknown): boolean {
   return (
     typeof error === "object" &&
     error !== null &&
-    "errcode" in error &&
-    ((error as { errcode?: unknown }).errcode === 2067 ||
-      (error as { errcode?: unknown }).errcode === 1555)
+    "code" in error &&
+    (error as { code?: unknown }).code === "23505"
   );
 }
 
@@ -48,7 +44,7 @@ function hashSessionToken(token: string): string {
 
 @Injectable()
 export class AuthService {
-  constructor(private readonly database: SqliteDatabase) {}
+  constructor(private readonly database: PostgresDatabase) {}
 
   async register(email: string, password: string): Promise<CreatedSession> {
     const normalizedEmail = normalizeEmail(email);
@@ -57,53 +53,26 @@ export class AuthService {
     });
 
     try {
-      return this.database.transaction(() => {
-        const existingUser = this.database.connection
-          .prepare("SELECT 1 AS present FROM users WHERE email_key = ?")
-          .get(normalizedEmail);
+      return await this.database.transaction(async (client) => {
+        const existingUser = await client.query(
+          "SELECT 1 FROM users WHERE email_key = $1",
+          [normalizedEmail],
+        );
 
-        if (existingUser) {
+        if (existingUser.rowCount) {
           throw new AuthDomainError("EMAIL_TAKEN");
         }
 
-        const legacyOwner = this.database.connection
-          .prepare(
-            "SELECT id FROM users WHERE id = ? AND password_hash = ?",
-          )
-          .get(LEGACY_OWNER_ID, DISABLED_PASSWORD_HASH) as
-          | { id: string }
-          | undefined;
+        const userId = randomUUID();
         const now = new Date().toISOString();
-        let userId: string;
-
-        if (legacyOwner) {
-          // 第一个真实账号认领旧数据，沿用占位用户 ID，避免重写历史外键。
-          userId = legacyOwner.id;
-          this.database.connection
-            .prepare(
-              `UPDATE users
-               SET email = ?, email_key = ?, password_hash = ?, created_at = ?
-               WHERE id = ? AND password_hash = ?`,
-            )
-            .run(
-              normalizedEmail,
-              normalizedEmail,
-              passwordHash,
-              now,
-              userId,
-              DISABLED_PASSWORD_HASH,
-            );
-        } else {
-          userId = randomUUID();
-          this.database.connection
-            .prepare(
-              `INSERT INTO users (id, email, email_key, password_hash, created_at)
-               VALUES (?, ?, ?, ?, ?)`,
-            )
-            .run(userId, normalizedEmail, normalizedEmail, passwordHash, now);
-        }
+        await client.query(
+          `INSERT INTO users (id, email, email_key, password_hash, created_at)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [userId, normalizedEmail, normalizedEmail, passwordHash, now],
+        );
 
         return this.createSessionRecord(
+          client,
           { id: userId, email: normalizedEmail },
           now,
         );
@@ -123,13 +92,13 @@ export class AuthService {
 
   async login(email: string, password: string): Promise<CreatedSession> {
     const normalizedEmail = normalizeEmail(email);
-    const user = this.database.connection
-      .prepare(
-        "SELECT id, email, password_hash FROM users WHERE email_key = ?",
-      )
-      .get(normalizedEmail) as unknown as UserRow | undefined;
+    const result = await this.database.query<UserRow>(
+      "SELECT id, email, password_hash FROM users WHERE email_key = $1",
+      [normalizedEmail],
+    );
+    const user = result.rows[0];
 
-    if (!user || user.password_hash === DISABLED_PASSWORD_HASH) {
+    if (!user) {
       throw new AuthDomainError("INVALID_CREDENTIALS");
     }
 
@@ -145,83 +114,77 @@ export class AuthService {
       throw new AuthDomainError("INVALID_CREDENTIALS");
     }
 
-    return this.database.transaction(() =>
+    return this.database.transaction((client) =>
       this.createSessionRecord(
+        client,
         { id: user.id, email: user.email },
         new Date().toISOString(),
       ),
     );
   }
 
-  logout(token: string | null): void {
+  async logout(token: string | null): Promise<void> {
     if (!token) return;
 
-    this.database.connection
-      .prepare("DELETE FROM sessions WHERE token_hash = ?")
-      .run(hashSessionToken(token));
+    await this.database.query(
+      "DELETE FROM sessions WHERE token_hash = $1",
+      [hashSessionToken(token)],
+    );
   }
 
-  authenticateSession(token: string): AuthenticatedUser | null {
+  async authenticateSession(
+    token: string,
+  ): Promise<AuthenticatedUser | null> {
     const now = new Date();
     const tokenHash = hashSessionToken(token);
-    const row = this.database.connection
-      .prepare(
-        `SELECT u.id, u.email, u.password_hash, s.last_seen_at
-         FROM sessions s
-         JOIN users u ON u.id = s.user_id
-         WHERE s.token_hash = ?
-           AND s.expires_at > ?
-           AND u.password_hash <> ?`,
-      )
-      .get(
-        tokenHash,
-        now.toISOString(),
-        DISABLED_PASSWORD_HASH,
-      ) as unknown as SessionUserRow | undefined;
+    const result = await this.database.query<SessionUserRow>(
+      `SELECT u.id, u.email, u.password_hash, s.last_seen_at
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = $1 AND s.expires_at > $2`,
+      [tokenHash, now.toISOString()],
+    );
+    const row = result.rows[0];
 
     if (!row) {
       return null;
     }
 
-    // 每次请求都写数据库会放大 SQLite 写锁，活跃时间最多每天刷新一次。
-    if (
-      now.getTime() - Date.parse(row.last_seen_at) >
-      24 * 60 * 60 * 1000
-    ) {
-      this.database.connection
-        .prepare("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?")
-        .run(now.toISOString(), tokenHash);
+    // 每次请求都写数据库会放大写入压力，活跃时间最多每天刷新一次。
+    if (now.getTime() - new Date(row.last_seen_at).getTime() > 24 * 60 * 60 * 1000) {
+      await this.database.query(
+        "UPDATE sessions SET last_seen_at = $1 WHERE token_hash = $2",
+        [now.toISOString(), tokenHash],
+      );
     }
 
     return { id: row.id, email: row.email };
   }
 
-  private createSessionRecord(
+  private async createSessionRecord(
+    client: PoolClient,
     user: AuthenticatedUser,
     now: string,
-  ): CreatedSession {
+  ): Promise<CreatedSession> {
     const token = randomBytes(32).toString("base64url");
     const expiresAt = new Date(
       Date.parse(now) + SESSION_TTL_MS,
     ).toISOString();
 
-    this.database.connection
-      .prepare("DELETE FROM sessions WHERE expires_at <= ?")
-      .run(now);
-    this.database.connection
-      .prepare(
-        `INSERT INTO sessions (
-          id, user_id, token_hash, expires_at, created_at, last_seen_at
-        ) VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
+    await client.query("DELETE FROM sessions WHERE expires_at <= $1", [now]);
+    await client.query(
+      `INSERT INTO sessions (
+        id, user_id, token_hash, expires_at, created_at, last_seen_at
+      ) VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
         randomUUID(),
         user.id,
         hashSessionToken(token),
         expiresAt,
         now,
         now,
-      );
+      ],
+    );
 
     return { user, token, expiresAt };
   }

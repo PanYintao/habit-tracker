@@ -5,7 +5,7 @@
     "deleteOutDir": true,
     "assets": [
       {
-        "include": "database/migrations/*.sql",
+        "include": "database/postgres-migrations/*.sql",
         "watchAssets": true
       }
     ]

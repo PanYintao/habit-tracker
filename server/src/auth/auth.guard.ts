@@ -18,7 +18,7 @@ export class AuthGuard implements CanActivate {
     private readonly authService: AuthService,
   ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
       context.getHandler(),
       context.getClass(),
@@ -37,7 +37,7 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException("请先登录");
     }
 
-    const user = this.authService.authenticateSession(token);
+    const user = await this.authService.authenticateSession(token);
 
     if (!user) {
       throw new UnauthorizedException("登录状态已失效，请重新登录");

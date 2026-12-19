@@ -1,31 +1,62 @@
 # 今日习惯
 
-一个 React + NestJS 的多用户习惯打卡应用。前端负责交互与用户级只读缓存，后端负责认证、权限隔离和 SQLite 持久化。
+一个 React + NestJS 的多用户习惯打卡应用。前端负责交互，后端负责认证、权限隔离和 PostgreSQL 持久化。
 
 ## 技术结构
 
 - `src/`：React + Vite 前端
 - `server/`：NestJS + Express API
 - `server/src/auth/`：Argon2id 密码哈希、Session、Cookie 与认证守卫
-- `server/src/database/`：SQLite 连接、迁移、旧数据导入
+- `server/src/database/`：PostgreSQL 连接池、SQL 迁移和迁移命令
 - `server/src/habits/`：按用户隔离的习惯和完成记录
-- `server/data/habits.sqlite`：SQLite 数据库文件，首次启动时自动创建
 
 前端通过 `HabitRepository` 访问数据：
 
 - `ApiHabitRepository`：携带 Cookie 调用后端 API
 - `CachedHabitRepository`：按用户 ID 隔离的只读缓存
-- `LocalHabitRepository`：用于测试、演示和前端独立开发
+- `LocalHabitRepository`：目前保留用于测试和前端独立演示
 
 写操作始终发送到 API，不会静默写入浏览器本地缓存。
 
-## 启动项目
+## 环境要求
 
-首次安装：
+- Node.js 24 或更高版本
+- pnpm
+- PostgreSQL 16 或更高版本
+
+本地 PostgreSQL 需要创建：
+
+```sql
+CREATE DATABASE habit_tracker;
+CREATE DATABASE habit_tracker_test;
+```
+
+在 `server/.env.local` 中配置连接串。该文件已被 Git 忽略：
+
+```dotenv
+DATABASE_URL=postgresql://postgres:password@localhost:5432/habit_tracker
+DATABASE_SSL=false
+```
+
+如果密码包含 `@`、`:`、`/` 等字符，需要先进行 URL 编码。
+
+## 安装与数据库迁移
+
+安装依赖：
 
 ```powershell
 pnpm install
 ```
+
+执行 PostgreSQL 迁移：
+
+```powershell
+pnpm --filter habit-tracker-api run db:migrate
+```
+
+API 启动时不会自动执行迁移。部署多个实例前，由发布流程单独执行一次迁移命令。
+
+## 启动项目
 
 终端一，启动 API：
 
@@ -42,8 +73,6 @@ pnpm dev
 ```
 
 前端地址：`http://localhost:5173`
-
-首次打开前端会进入登录/注册页。第一个注册的账号会自动认领旧单用户数据。
 
 ## 认证与安全
 
@@ -68,51 +97,53 @@ pnpm dev
 | POST | `/api/auth/logout` | 注销当前 Session |
 | GET | `/api/auth/me` | 获取当前登录用户 |
 
-## 数据库
+## PostgreSQL 数据模型
 
-数据库结构由 `server/src/database/migrations/` 下的 SQL 文件管理。
+初始迁移位于：
+
+```text
+server/src/database/postgres-migrations/001_initial.sql
+```
 
 主要表：
 
 ```text
 users
-- id
-- email
-- email_key UNIQUE
-- password_hash
-- created_at
+- id UUID PRIMARY KEY
+- email TEXT
+- email_key TEXT UNIQUE
+- password_hash TEXT
+- created_at TIMESTAMPTZ
 
 sessions
-- id
-- user_id
-- token_hash UNIQUE
-- expires_at
-- created_at
-- last_seen_at
+- id UUID PRIMARY KEY
+- user_id UUID REFERENCES users(id) ON DELETE CASCADE
+- token_hash CHAR(64) UNIQUE
+- expires_at TIMESTAMPTZ
+- created_at TIMESTAMPTZ
+- last_seen_at TIMESTAMPTZ
 
 habits
-- id
-- user_id
-- name
-- name_key
-- created_at
-UNIQUE(user_id, name_key)
+- id UUID PRIMARY KEY
+- user_id UUID REFERENCES users(id) ON DELETE CASCADE
+- name TEXT
+- name_key TEXT
+- created_at TIMESTAMPTZ
+- UNIQUE(user_id, name_key)
 
 completions
-- habit_id
-- date
-- completed_at
-PRIMARY KEY(habit_id, date)
+- habit_id UUID REFERENCES habits(id) ON DELETE CASCADE
+- date DATE
+- completed_at TIMESTAMPTZ
+- PRIMARY KEY(habit_id, date)
 ```
 
-说明：
+索引：
 
-- `completions` 通过 `habit_id` 继承归属，不重复保存 `user_id`
-- 同一用户内习惯名称唯一，不同用户可以使用相同名称
-- 删除用户或习惯时，通过外键级联清理关联记录
-- SQLite 开启外键、WAL 和 `busy_timeout`
-- 每个结构迁移都在事务中执行
-- 旧 `habits.json` 首次导入时归属到占位账号，第一个真实注册账号会原子认领这部分历史数据
+- `idx_habits_user_created_at`
+- `idx_completions_date`
+- `idx_sessions_user_id`
+- `idx_sessions_expires_at`
 
 ## 习惯 API
 
@@ -139,21 +170,29 @@ PRIMARY KEY(habit_id, date)
 }
 ```
 
+## 数据迁移说明
+
+旧 SQLite 数据已迁移到 PostgreSQL，一次性导入脚本和 SQLite 运行时代码已经归档到本地 `backups/` 目录，不再参与应用运行。
+
+- 用户、密码哈希、习惯和完成记录保留原 ID
+- Session 不迁移，切换数据库后需要重新登录
+- 旧 SQLite/JSON 备份保留在 `backups/2026-12-19-stage1`
+- 恢复和校验信息见备份目录中的 `README.txt` 与 `manifest.json`
+
 ## 环境变量
 
-后端在启动终端中设置：
+后端从 `server/.env.local` 或 `server/.env` 读取：
 
+- `DATABASE_URL`：PostgreSQL 连接串，必需
+- `DATABASE_SSL`：`false`、`true` 或 `no-verify`
+- `DATABASE_POOL_MAX`：连接池上限，默认 `10`
 - `PORT`：API 端口，默认 `3000`
 - `CORS_ORIGIN`：允许的前端来源，多个值用逗号分隔
 - `COOKIE_SECURE`：生产环境应设为 `true`
-- `HABIT_DB_FILE`：SQLite 文件路径，默认 `server/data/habits.sqlite`
-- `HABIT_DATA_FILE`：旧 JSON 文件路径，仅在首次数据迁移时读取
 
 前端：
 
 - `VITE_API_BASE_URL`：API 基础地址，默认 `http://localhost:3000/api`
-
-生产部署需要 HTTPS，否则浏览器不会发送 `Secure` Cookie。跨设备访问还需要把前后端部署到可访问的域名，而不是仅运行在本机 `localhost`。
 
 ## 验证
 
@@ -163,8 +202,10 @@ pnpm test
 pnpm build
 ```
 
+后端端到端测试使用独立的 `habit_tracker_test` 数据库，并在每个测试前清空表数据，不会操作生产库。
+
 ## 当前阶段说明
 
+- 已使用 PostgreSQL 作为唯一运行数据库
 - 已支持多用户、Session 登录和用户数据隔离
-- 当前使用 SQLite，适合单实例部署
-- 后续可迁移 PostgreSQL，并进一步增加邮箱验证、密码重置和账号管理
+- 下一步将进行 React Router 改造、前端旧存储清理、日志、健康检查和部署配置

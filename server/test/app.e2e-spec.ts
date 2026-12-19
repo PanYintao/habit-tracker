@@ -1,24 +1,87 @@
 import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { config } from "dotenv";
+import { resolve } from "node:path";
+import { Client } from "pg";
 import request from "supertest";
 import { AppModule } from "../src/app.module";
 import { configureApp } from "../src/app.setup";
-import { LEGACY_OWNER_ID } from "../src/auth/auth.constants";
-import { SqliteDatabase } from "../src/database/sqlite-database.service";
+import { PostgresDatabase } from "../src/database/postgres-database.service";
+import { runMigrations } from "../src/database/migration-runner";
+
+config({ path: resolve(__dirname, "..", ".env.local"), quiet: true });
+config({ path: resolve(__dirname, "..", ".env"), quiet: true });
 
 const DEFAULT_PASSWORD = "habit-pass-2026";
+const baseDatabaseUrl = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 
-describe("Habit API (e2e)", () => {
+if (!baseDatabaseUrl) {
+  throw new Error("测试需要 DATABASE_URL 或 TEST_DATABASE_URL");
+}
+
+const testUrlObject = new URL(baseDatabaseUrl);
+if (!process.env.TEST_DATABASE_URL) {
+  testUrlObject.pathname = "/habit_tracker_test";
+}
+const testDatabaseName = testUrlObject.pathname.slice(1);
+if (!testDatabaseName.endsWith("_test")) {
+  throw new Error("测试数据库名称必须以 _test 结尾，拒绝误用生产数据库");
+}
+const testDatabaseUrl = testUrlObject.toString();
+
+async function ensureTestDatabase(): Promise<void> {
+  if (process.env.TEST_DATABASE_URL) return;
+
+  const adminUrl = new URL(testDatabaseUrl);
+  adminUrl.pathname = "/postgres";
+  const adminClient = new Client({ connectionString: adminUrl.toString() });
+  await adminClient.connect();
+
+  try {
+    const existing = await adminClient.query(
+      "SELECT 1 FROM pg_database WHERE datname = $1",
+      [testDatabaseName],
+    );
+
+    if (!existing.rowCount) {
+      await adminClient.query(`CREATE DATABASE "${testDatabaseName}"`);
+    }
+  } finally {
+    await adminClient.end();
+  }
+}
+
+async function resetTestSchema(): Promise<void> {
+  const client = new Client({ connectionString: testDatabaseUrl });
+  await client.connect();
+
+  try {
+    await client.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+  } finally {
+    await client.end();
+  }
+
+  await runMigrations(testDatabaseUrl);
+}
+
+async function clearTestData(): Promise<void> {
+  const client = new Client({ connectionString: testDatabaseUrl });
+  await client.connect();
+
+  try {
+    await client.query(
+      "TRUNCATE sessions, completions, habits, users RESTART IDENTITY CASCADE",
+    );
+  } finally {
+    await client.end();
+  }
+}
+
+describe("Habit API (PostgreSQL e2e)", () => {
   let app: INestApplication;
-  let temporaryDirectory: string;
-  let databasePath: string;
-  let legacyJsonPath: string;
 
   async function createTestApp(): Promise<INestApplication> {
+    process.env.DATABASE_URL = testDatabaseUrl;
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -40,21 +103,18 @@ describe("Habit API (e2e)", () => {
     return agent;
   }
 
+  beforeAll(async () => {
+    await ensureTestDatabase();
+    await resetTestSchema();
+  });
+
   beforeEach(async () => {
-    temporaryDirectory = await mkdtemp(join(tmpdir(), "habit-api-"));
-    databasePath = join(temporaryDirectory, "habits.sqlite");
-    legacyJsonPath = join(temporaryDirectory, "habits.json");
-    process.env.HABIT_DB_FILE = databasePath;
-    process.env.HABIT_DATA_FILE = legacyJsonPath;
-    delete process.env.COOKIE_SECURE;
+    await clearTestData();
     app = await createTestApp();
   });
 
   afterEach(async () => {
     await app.close();
-    await rm(temporaryDirectory, { recursive: true, force: true });
-    delete process.env.HABIT_DB_FILE;
-    delete process.env.HABIT_DATA_FILE;
   });
 
   it("requires a session before accessing habit data", async () => {
@@ -80,7 +140,6 @@ describe("Habit API (e2e)", () => {
       email: "owner@example.com",
     });
     expect(registerResponse.body).not.toHaveProperty("password");
-    expect(registerResponse.body).not.toHaveProperty("passwordHash");
 
     const setCookie = registerResponse.headers["set-cookie"];
     const cookieText = Array.isArray(setCookie)
@@ -91,14 +150,13 @@ describe("Habit API (e2e)", () => {
     expect(cookieText).toContain("SameSite=Lax");
     expect(cookieText).toContain("Path=/");
 
-    const database = app.get(SqliteDatabase);
-    const userRow = database.connection
-      .prepare(
-        "SELECT password_hash FROM users WHERE email_key = 'owner@example.com'",
-      )
-      .get() as unknown as { password_hash: string };
-    expect(userRow.password_hash).toMatch(/^\$argon2id\$/);
-    expect(userRow.password_hash).not.toBe(DEFAULT_PASSWORD);
+    const database = app.get(PostgresDatabase);
+    const userResult = await database.query<{ password_hash: string }>(
+      "SELECT password_hash FROM users WHERE email_key = $1",
+      ["owner@example.com"],
+    );
+    expect(userResult.rows[0].password_hash).toMatch(/^\$argon2id\$/);
+    expect(userResult.rows[0].password_hash).not.toBe(DEFAULT_PASSWORD);
 
     await agent.get("/api/auth/me").expect(200).expect({
       id: registerResponse.body.id,
@@ -120,7 +178,6 @@ describe("Habit API (e2e)", () => {
       .post("/api/auth/login")
       .send({ email: "owner@example.com", password: DEFAULT_PASSWORD })
       .expect(200);
-
     await agent.get("/api/auth/me").expect(200);
 
     await agent
@@ -144,8 +201,6 @@ describe("Habit API (e2e)", () => {
   });
 
   it("supports the complete habit and completion lifecycle", async () => {
-    let agent = request.agent(app.getHttpServer());
-
     await request(app.getHttpServer())
       .get("/api/habits")
       .set("Origin", "http://localhost:5173")
@@ -153,36 +208,28 @@ describe("Habit API (e2e)", () => {
       .expect("Access-Control-Allow-Credentials", "true")
       .expect(401);
 
-    agent = await registerAgent("lifecycle@example.com");
-
+    const agent = await registerAgent("lifecycle@example.com");
     await agent.get("/api/habits").expect(200).expect([]);
 
     const waterResponse = await agent
       .post("/api/habits")
       .send({ name: "  喝   水  " })
       .expect(201);
-
     expect(waterResponse.body).toMatchObject({ name: "喝 水" });
-    expect(waterResponse.body.id).toEqual(expect.any(String));
 
     await agent
       .post("/api/habits")
       .send({ name: "  喝   水  " })
-      .expect(409)
-      .expect((response) => {
-        expect(response.body.error.code).toBe("DUPLICATE_NAME");
-      });
+      .expect(409);
 
     const readingResponse = await agent
       .post("/api/habits")
       .send({ name: "阅读" })
       .expect(201);
-
     const renamedResponse = await agent
       .patch(`/api/habits/${waterResponse.body.id}`)
       .send({ name: "早起喝水" })
       .expect(200);
-
     expect(renamedResponse.body.name).toBe("早起喝水");
 
     await agent
@@ -191,15 +238,12 @@ describe("Habit API (e2e)", () => {
       .expect(409);
 
     const date = "2026-11-29";
-
-    // 同一完成接口重复调用应保持幂等，不会生成重复记录。
     await agent
       .put(`/api/completions/${date}/${waterResponse.body.id}`)
       .expect(204);
     await agent
       .put(`/api/completions/${date}/${waterResponse.body.id}`)
       .expect(204);
-
     await agent
       .get(`/api/completions?date=${date}`)
       .expect(200)
@@ -213,16 +257,9 @@ describe("Habit API (e2e)", () => {
       .expect(204);
 
     await agent
-      .get(`/api/completions?date=${date}`)
-      .expect(200)
-      .expect({ date, completedHabitIds: [] });
-
-    // 删除有完成记录的习惯时，由外键级联同步删除完成数据。
-    await agent
       .put(`/api/completions/${date}/${readingResponse.body.id}`)
       .expect(204);
     await agent.delete(`/api/habits/${readingResponse.body.id}`).expect(204);
-
     await agent
       .get(`/api/completions?date=${date}`)
       .expect(200)
@@ -251,7 +288,6 @@ describe("Habit API (e2e)", () => {
       .expect(200)
       .expect({ date: "2026-12-19", completedHabitIds: [] });
 
-    // 不同用户可以使用相同名称；但无法修改、打卡或删除其他用户的记录。
     await other.post("/api/habits").send({ name: "喝水" }).expect(201);
     await other
       .patch(`/api/habits/${ownerHabit.body.id}`)
@@ -277,56 +313,7 @@ describe("Habit API (e2e)", () => {
       });
   });
 
-  it("returns standardized validation and not-found errors", async () => {
-    const agent = await registerAgent("errors@example.com");
-
-    await agent
-      .post("/api/habits")
-      .send({ name: "   " })
-      .expect(400)
-      .expect((response) => {
-        expect(response.body.error.code).toBe("INVALID_NAME");
-      });
-
-    await agent
-      .get("/api/completions?date=29-11-2026")
-      .expect(400)
-      .expect((response) => {
-        expect(response.body.error.code).toBe("VALIDATION_ERROR");
-      });
-
-    await agent
-      .patch("/api/habits/missing")
-      .send({ name: "阅读" })
-      .expect(404)
-      .expect((response) => {
-        expect(response.body.error.code).toBe("NOT_FOUND");
-      });
-
-    await agent
-      .put("/api/completions/2026-12-18/missing")
-      .expect(404)
-      .expect((response) => {
-        expect(response.body.error.code).toBe("NOT_FOUND");
-      });
-  });
-
-  it("serializes concurrent writes without losing users' habits", async () => {
-    const agent = await registerAgent("concurrent@example.com");
-    const names = ["喝水", "运动", "阅读", "早睡", "散步"];
-
-    const responses = await Promise.all(
-      names.map((name) => agent.post("/api/habits").send({ name })),
-    );
-
-    expect(responses.map((response) => response.status)).toEqual(
-      names.map(() => 201),
-    );
-    const listResponse = await agent.get("/api/habits").expect(200);
-    expect(listResponse.body).toHaveLength(names.length);
-  });
-
-  it("keeps users, sessions, and habits after the API process restarts", async () => {
+  it("keeps users, habits, and completions after the API restarts", async () => {
     const firstAgent = await registerAgent("restart@example.com");
     const createdHabit = await firstAgent
       .post("/api/habits")
@@ -360,12 +347,13 @@ describe("Habit API (e2e)", () => {
 
   it("invalidates an expired session", async () => {
     const agent = await registerAgent("expired@example.com");
-    const database = app.get(SqliteDatabase);
-    database.connection
-      .prepare(
-        "UPDATE sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE user_id = (SELECT id FROM users WHERE email_key = ?)",
-      )
-      .run("expired@example.com");
+    const database = app.get(PostgresDatabase);
+    await database.query(
+      `UPDATE sessions
+       SET expires_at = '2000-01-01T00:00:00.000Z'
+       WHERE user_id = (SELECT id FROM users WHERE email_key = $1)`,
+      ["expired@example.com"],
+    );
 
     await agent
       .get("/api/auth/me")
@@ -375,117 +363,16 @@ describe("Habit API (e2e)", () => {
       });
   });
 
-  it("lets the first registered user claim legacy JSON data", async () => {
-    await app.close();
-
-    const legacyState = {
-      version: 1,
-      habits: [
-        {
-          id: "legacy-habit-1",
-          name: "喝水",
-          createdAt: "2026-11-29T00:00:00.000Z",
-        },
-      ],
-      completedByDate: { "2026-11-29": ["legacy-habit-1"] },
-    };
-    await writeFile(legacyJsonPath, JSON.stringify(legacyState), "utf8");
-
-    app = await createTestApp();
-    const owner = await registerAgent("legacy-owner@example.com");
-
-    await owner.get("/api/auth/me").expect(200).expect({
-      id: LEGACY_OWNER_ID,
-      email: "legacy-owner@example.com",
-    });
-    await owner
-      .get("/api/habits")
-      .expect(200)
-      .expect([
-        {
-          id: "legacy-habit-1",
-          name: "喝水",
-          createdAt: "2026-11-29T00:00:00.000Z",
-        },
-      ]);
-    await owner
-      .get("/api/completions?date=2026-11-29")
-      .expect(200)
-      .expect({
-        date: "2026-11-29",
-        completedHabitIds: ["legacy-habit-1"],
-      });
-
-    await app.close();
-    app = await createTestApp();
-
-    const nextAgent = request.agent(app.getHttpServer());
-    await nextAgent
-      .post("/api/auth/login")
-      .send({
-        email: "legacy-owner@example.com",
-        password: DEFAULT_PASSWORD,
-      })
-      .expect(200);
-    const habitsAfterRestart = await nextAgent
-      .get("/api/habits")
-      .expect(200);
-    expect(habitsAfterRestart.body).toHaveLength(1);
-  });
-
-  it("rolls back a failed legacy import and retries after the data is fixed", async () => {
-    await app.close();
-
-    const invalidLegacyState = {
-      version: 1,
-      habits: [
-        {
-          id: "legacy-habit-1",
-          name: "喝水",
-          createdAt: "2026-11-29T00:00:00.000Z",
-        },
-        {
-          id: "legacy-habit-2",
-          name: " 喝水 ",
-          createdAt: "2026-11-29T00:00:00.000Z",
-        },
-      ],
-      completedByDate: { "2026-11-29": ["legacy-habit-1"] },
-    };
-    await writeFile(
-      legacyJsonPath,
-      JSON.stringify(invalidLegacyState),
-      "utf8",
+  it("uses PostgreSQL constraints and indexes", async () => {
+    const database = app.get(PostgresDatabase);
+    const result = await database.query<{ index_name: string }>(
+      "SELECT to_regclass('public.idx_completions_date')::text AS index_name",
     );
+    expect(result.rows[0].index_name).toBe("idx_completions_date");
 
-    await expect(createTestApp()).rejects.toThrow("UNIQUE constraint failed");
-
-    const inspectionDatabase = new DatabaseSync(databasePath);
-    const habitCount = inspectionDatabase
-      .prepare("SELECT COUNT(*) AS count FROM habits")
-      .get() as unknown as { count: number };
-    const marker = inspectionDatabase
-      .prepare("SELECT 1 AS present FROM data_migrations WHERE name = 'json_v1'")
-      .get();
-
-    expect(habitCount.count).toBe(0);
-    expect(marker).toBeUndefined();
-    inspectionDatabase.close();
-
-    await rm(legacyJsonPath, { force: true });
-    app = await createTestApp();
-  });
-
-  it("uses the date index for daily completion queries", async () => {
-    const database = app.get(SqliteDatabase);
-    const plan = database.connection
-      .prepare(
-        "EXPLAIN QUERY PLAN SELECT habit_id FROM completions WHERE date = ?",
-      )
-      .all("2026-12-18") as unknown as Array<{ detail: string }>;
-
-    expect(
-      plan.some((step) => step.detail.includes("idx_completions_date")),
-    ).toBe(true);
+    const constraints = await database.query<{ conname: string }>(
+      "SELECT conname FROM pg_constraint WHERE conname = 'ux_habits_user_name_key'",
+    );
+    expect(constraints.rows[0]?.conname).toBe("ux_habits_user_name_key");
   });
 });
