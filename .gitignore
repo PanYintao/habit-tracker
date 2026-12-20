@@ -14,4 +14,6 @@ server/coverage
 .env.local
 .env.*.local
 backups/
-server\.env.local
+.env.production
+certbot/
+!.env.production.example

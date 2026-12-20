@@ -196,6 +196,21 @@ pnpm test
 pnpm build
 ```
 
+## Docker 部署
+
+仓库已包含：
+
+- API 多阶段 Dockerfile：`docker/api.Dockerfile`
+- 前端与 Nginx 多阶段 Dockerfile：`docker/web.Dockerfile`
+- Compose 编排：`compose.yaml`
+- HTTP 初始配置：`docker/nginx/http.conf`
+- HTTPS 生产配置：`docker/nginx/https.conf`
+- 生产环境模板：`.env.production.example`
+- 部署脚本：`scripts/deploy.sh`
+- 数据库备份：`scripts/backup-postgres.sh`
+- 证书申请与续期：`scripts/request-cert.sh`、`scripts/renew-cert.sh`
+
+阿里云 ECS 的完整安装、启动、数据迁入、HTTPS 和备份步骤见 [DEPLOYMENT.md](./DEPLOYMENT.md)。
 ## 部署前待办
 
 - 选择托管平台与自定义域名
