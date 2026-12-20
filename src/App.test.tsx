@@ -1,8 +1,18 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App";
-import { getLocalDateKey } from "./date";
-import { STORAGE_KEY } from "./storage";
+import type { HabitRepository } from "./habitRepository";
+import { createInMemoryHabitRepository } from "./test/inMemoryHabitRepository";
+
+function renderApp(repository: HabitRepository = createInMemoryHabitRepository()) {
+  return render(<App repository={repository} />);
+}
 
 async function waitUntilReady() {
   const input = await screen.findByLabelText("新习惯名称");
@@ -19,7 +29,7 @@ async function addHabit(name: string) {
 
 describe("习惯打卡应用", () => {
   it("首次打开时展示空状态和示例习惯", async () => {
-    render(<App />);
+    renderApp();
 
     expect(
       await screen.findByRole("heading", { name: "从一个小习惯开始" }),
@@ -31,7 +41,7 @@ describe("习惯打卡应用", () => {
   });
 
   it("可以新增习惯，并拒绝空白名称和重复名称", async () => {
-    render(<App />);
+    renderApp();
     await waitUntilReady();
 
     fireEvent.click(screen.getByRole("button", { name: "添加习惯" }));
@@ -52,7 +62,7 @@ describe("习惯打卡应用", () => {
   });
 
   it("点击卡片可切换完成状态并同步计数与进度", async () => {
-    render(<App />);
+    renderApp();
     await addHabit("喝水");
 
     fireEvent.click(screen.getByRole("button", { name: "标记完成：喝水" }));
@@ -74,21 +84,15 @@ describe("习惯打卡应用", () => {
     expect(screen.getByLabelText("今天完成 0/1 项")).toBeInTheDocument();
   });
 
-  it("刷新页面后仍能读取习惯和当天完成状态", async () => {
-    const firstRender = render(<App />);
+  it("重新挂载后能从 Repository 恢复习惯和当天状态", async () => {
+    const repository = createInMemoryHabitRepository();
+    const firstRender = renderApp(repository);
     await addHabit("阅读");
     fireEvent.click(screen.getByRole("button", { name: "标记完成：阅读" }));
     await screen.findByRole("button", { name: "取消完成：阅读" });
 
-    await waitFor(() => {
-      const storedState = JSON.parse(
-        window.localStorage.getItem(STORAGE_KEY) ?? "{}",
-      ) as { completedByDate?: Record<string, string[]> };
-      expect(storedState.completedByDate?.[getLocalDateKey()]).toHaveLength(1);
-    });
-
     firstRender.unmount();
-    render(<App />);
+    renderApp(repository);
 
     expect(
       await screen.findByRole("button", { name: "取消完成：阅读" }),
@@ -97,7 +101,7 @@ describe("习惯打卡应用", () => {
   });
 
   it("可以原地改名并拒绝与其他习惯重名", async () => {
-    render(<App />);
+    renderApp();
     await addHabit("喝水");
     await addHabit("运动");
 
@@ -123,7 +127,7 @@ describe("习惯打卡应用", () => {
 
   it("删除前需要确认，确认后从列表和完成计数中移除", async () => {
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
-    render(<App />);
+    renderApp();
     await addHabit("运动");
     fireEvent.click(screen.getByRole("button", { name: "标记完成：运动" }));
     await screen.findByRole("button", { name: "取消完成：运动" });
@@ -139,7 +143,7 @@ describe("习惯打卡应用", () => {
 
   it("取消删除时保留习惯", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<App />);
+    renderApp();
     await addHabit("运动");
 
     fireEvent.click(screen.getByRole("button", { name: "删除习惯：运动" }));
@@ -153,7 +157,7 @@ describe("习惯打卡应用", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2026, 9, 9, 20, 0, 0));
 
-    render(<App />);
+    renderApp();
     await addHabit("喝水");
     fireEvent.click(screen.getByRole("button", { name: "标记完成：喝水" }));
     expect(
@@ -171,19 +175,8 @@ describe("习惯打卡应用", () => {
     ).toBeInTheDocument();
   });
 
-  it("本地存储损坏时安全显示空状态", async () => {
-    window.localStorage.setItem(STORAGE_KEY, "{not-json");
-
-    render(<App />);
-
-    expect(
-      await screen.findByRole("heading", { name: "从一个小习惯开始" }),
-    ).toBeInTheDocument();
-    expect(screen.getByLabelText("今天完成 0/0 项")).toBeInTheDocument();
-  });
-
   it("从空状态点击示例名称即可快速添加", async () => {
-    render(<App />);
+    renderApp();
     await waitUntilReady();
 
     fireEvent.click(screen.getByRole("button", { name: "阅读" }));

@@ -1,12 +1,20 @@
 import { join } from "node:path";
-import { Module, ValidationPipe } from "@nestjs/common";
+import {
+  MiddlewareConsumer,
+  Module,
+  NestModule,
+  ValidationPipe,
+} from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { APP_FILTER, APP_GUARD, APP_PIPE } from "@nestjs/core";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
 import { AuthModule } from "./auth/auth.module";
 import { ApiExceptionFilter } from "./common/api-exception.filter";
 import { OriginGuard } from "./common/origin.guard";
+import { RequestLoggingMiddleware } from "./common/request-logging.middleware";
+import { validateEnvironment } from "./config/environment";
 import { HabitsModule } from "./habits/habits.module";
+import { HealthModule } from "./health/health.module";
 
 const serverRoot = join(__dirname, "..");
 
@@ -18,6 +26,7 @@ const serverRoot = join(__dirname, "..");
         join(serverRoot, ".env.local"),
         join(serverRoot, ".env"),
       ],
+      validate: validateEnvironment,
     }),
     ThrottlerModule.forRoot([
       {
@@ -27,6 +36,7 @@ const serverRoot = join(__dirname, "..");
     ]),
     AuthModule,
     HabitsModule,
+    HealthModule,
   ],
   providers: [
     {
@@ -51,4 +61,8 @@ const serverRoot = join(__dirname, "..");
     },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(RequestLoggingMiddleware).forRoutes("{*path}");
+  }
+}

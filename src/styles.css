@@ -1272,3 +1272,9 @@ button:disabled {
     font-size: 1.5rem;
   }
 }
+
+.not-found-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}

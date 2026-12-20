@@ -1,25 +1,23 @@
 import { useState, type FormEvent } from "react";
-import { authClient, type AuthUser } from "./authClient";
+import { Link } from "react-router-dom";
+import type { AuthUser } from "./authClient";
 
 interface AuthPageProps {
-  onAuthenticated: (user: AuthUser) => void;
+  mode: "login" | "register";
+  onSubmit: (email: string, password: string) => Promise<AuthUser>;
+  onSuccess: (user: AuthUser) => void;
 }
 
-type AuthMode = "login" | "register";
-
-export default function AuthPage({ onAuthenticated }: AuthPageProps) {
-  const [mode, setMode] = useState<AuthMode>("login");
+export default function AuthPage({
+  mode,
+  onSubmit,
+  onSuccess,
+}: AuthPageProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  const switchMode = (nextMode: AuthMode) => {
-    setMode(nextMode);
-    setError("");
-    setConfirmPassword("");
-  };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -34,11 +32,8 @@ export default function AuthPage({ onAuthenticated }: AuthPageProps) {
     setError("");
 
     try {
-      const user =
-        mode === "login"
-          ? await authClient.login(email, password)
-          : await authClient.register(email, password);
-      onAuthenticated(user);
+      const user = await onSubmit(email, password);
+      onSuccess(user);
     } catch (requestError: unknown) {
       setError(
         requestError instanceof Error
@@ -79,26 +74,24 @@ export default function AuthPage({ onAuthenticated }: AuthPageProps) {
           </p>
         </div>
 
-        <div className="auth-tabs" role="tablist" aria-label="登录或注册">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "login"}
+        <nav className="auth-tabs" aria-label="登录或注册">
+          <Link
+            to="/login"
             className={mode === "login" ? "is-active" : ""}
-            onClick={() => switchMode("login")}
+            aria-current={mode === "login" ? "page" : undefined}
+            onClick={() => setError("")}
           >
             登录
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "register"}
+          </Link>
+          <Link
+            to="/register"
             className={mode === "register" ? "is-active" : ""}
-            onClick={() => switchMode("register")}
+            aria-current={mode === "register" ? "page" : undefined}
+            onClick={() => setError("")}
           >
             注册
-          </button>
-        </div>
+          </Link>
+        </nav>
 
         <form className="auth-form" onSubmit={handleSubmit}>
           <label className="auth-field">
@@ -126,9 +119,7 @@ export default function AuthPage({ onAuthenticated }: AuthPageProps) {
                 setPassword(event.target.value);
                 if (error) setError("");
               }}
-              placeholder={
-                mode === "register" ? "至少 10 位" : "输入你的密码"
-              }
+              placeholder={mode === "register" ? "至少 10 位" : "输入你的密码"}
               autoComplete={
                 mode === "login" ? "current-password" : "new-password"
               }

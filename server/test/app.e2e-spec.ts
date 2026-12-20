@@ -4,7 +4,6 @@ import { config } from "dotenv";
 import { resolve } from "node:path";
 import { Client } from "pg";
 import request from "supertest";
-import { AppModule } from "../src/app.module";
 import { configureApp } from "../src/app.setup";
 import { PostgresDatabase } from "../src/database/postgres-database.service";
 import { runMigrations } from "../src/database/migration-runner";
@@ -28,6 +27,7 @@ if (!testDatabaseName.endsWith("_test")) {
   throw new Error("测试数据库名称必须以 _test 结尾，拒绝误用生产数据库");
 }
 const testDatabaseUrl = testUrlObject.toString();
+process.env.DATABASE_URL = testDatabaseUrl;
 
 async function ensureTestDatabase(): Promise<void> {
   if (process.env.TEST_DATABASE_URL) return;
@@ -82,12 +82,27 @@ describe("Habit API (PostgreSQL e2e)", () => {
 
   async function createTestApp(): Promise<INestApplication> {
     process.env.DATABASE_URL = testDatabaseUrl;
+    // 必须在设置测试环境变量后加载 AppModule，避免 ConfigModule 缓存生产连接串。
+    const { AppModule } = await import("../src/app.module");
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
     const testApp = moduleRef.createNestApplication();
     configureApp(testApp);
     await testApp.init();
+
+    const database = testApp.get(PostgresDatabase);
+    const currentDatabase = await database.query<{ name: string }>(
+      "SELECT current_database() AS name",
+    );
+
+    if (currentDatabase.rows[0].name !== testDatabaseName) {
+      await testApp.close();
+      throw new Error(
+        `测试连接到错误数据库：${currentDatabase.rows[0].name}`,
+      );
+    }
+
     return testApp;
   }
 
@@ -115,6 +130,25 @@ describe("Habit API (PostgreSQL e2e)", () => {
 
   afterEach(async () => {
     await app.close();
+  });
+
+  it("exposes public liveness and database readiness checks", async () => {
+    await request(app.getHttpServer())
+      .get("/api/health/live")
+      .expect(200)
+      .expect((response) => {
+        expect(response.body.status).toBe("ok");
+      });
+
+    await request(app.getHttpServer())
+      .get("/api/health/ready")
+      .expect(200)
+      .expect((response) => {
+        expect(response.body).toMatchObject({
+          status: "ok",
+          database: "up",
+        });
+      });
   });
 
   it("requires a session before accessing habit data", async () => {

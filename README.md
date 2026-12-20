@@ -1,27 +1,29 @@
 # 今日习惯
 
-一个 React + NestJS 的多用户习惯打卡应用。前端负责交互，后端负责认证、权限隔离和 PostgreSQL 持久化。
+一个 React + NestJS 的多用户习惯打卡应用。前端使用 React Router，后端使用 Session Cookie 认证和 PostgreSQL 持久化。
 
 ## 技术结构
 
 - `src/`：React + Vite 前端
+  - `/login`：登录页
+  - `/register`：注册页
+  - `/`：受保护的习惯主页
+  - `*`：404 页面
+- `src/AuthContext.tsx`：当前用户状态与登录/退出操作
+- `src/router.tsx`：公共路由、受保护路由和 404 路由
+- `src/apiHabitRepository.ts`：唯一的浏览器数据访问实现
 - `server/`：NestJS + Express API
-- `server/src/auth/`：Argon2id 密码哈希、Session、Cookie 与认证守卫
-- `server/src/database/`：PostgreSQL 连接池、SQL 迁移和迁移命令
+- `server/src/auth/`：Argon2id、Session、Cookie 与全局认证 Guard
+- `server/src/database/`：PostgreSQL 连接池、迁移器和迁移命令
+- `server/src/health/`：存活检查和数据库就绪检查
 - `server/src/habits/`：按用户隔离的习惯和完成记录
 
-前端通过 `HabitRepository` 访问数据：
-
-- `ApiHabitRepository`：携带 Cookie 调用后端 API
-- `CachedHabitRepository`：按用户 ID 隔离的只读缓存
-- `LocalHabitRepository`：目前保留用于测试和前端独立演示
-
-写操作始终发送到 API，不会静默写入浏览器本地缓存。
+生产前端不再使用 `localStorage`、本地 Repository 或离线缓存。组件测试使用纯内存测试替身。
 
 ## 环境要求
 
 - Node.js 24 或更高版本
-- pnpm
+- pnpm 12
 - PostgreSQL 16 或更高版本
 
 本地 PostgreSQL 需要创建：
@@ -31,26 +33,17 @@ CREATE DATABASE habit_tracker;
 CREATE DATABASE habit_tracker_test;
 ```
 
-在 `server/.env.local` 中配置连接串。该文件已被 Git 忽略：
+在 `server/.env.local` 中配置。该文件已被 Git 忽略：
 
 ```dotenv
 DATABASE_URL=postgresql://postgres:password@localhost:5432/habit_tracker
 DATABASE_SSL=false
 ```
 
-如果密码包含 `@`、`:`、`/` 等字符，需要先进行 URL 编码。
-
 ## 安装与数据库迁移
-
-安装依赖：
 
 ```powershell
 pnpm install
-```
-
-执行 PostgreSQL 迁移：
-
-```powershell
 pnpm --filter habit-tracker-api run db:migrate
 ```
 
@@ -76,7 +69,7 @@ pnpm dev
 
 ## 认证与安全
 
-- 密码使用 Argon2id 哈希，数据库不保存明文
+- 密码使用 Argon2id 哈希
 - 登录状态使用服务端 Session
 - 浏览器只保存随机的 `HttpOnly` Cookie
 - 数据库只保存 Session Token 的 SHA-256 哈希
@@ -85,8 +78,8 @@ pnpm dev
 - 登录与注册接口启用限流
 - `AuthGuard` 默认保护所有接口，公开接口显式标记
 - 所有习惯查询和修改均绑定当前 Session 用户
-- 越权修改、删除或打卡统一返回 404
-- 前端不保存 Token，也不使用 JWT Refresh Token
+- 越权操作统一返回 404
+- 前端不保存 Token，路由守卫只负责用户体验，后端 Guard 才是安全边界
 
 认证接口：
 
@@ -97,9 +90,27 @@ pnpm dev
 | POST | `/api/auth/logout` | 注销当前 Session |
 | GET | `/api/auth/me` | 获取当前登录用户 |
 
+## 运维接口与日志
+
+健康检查：
+
+| Method | Path | 说明 |
+|---|---|---|
+| GET | `/api/health/live` | 仅确认 API 进程存活 |
+| GET | `/api/health/ready` | 执行 `SELECT 1` 检查 PostgreSQL |
+
+日志：
+
+- 每个 HTTP 请求输出结构化 JSON
+- 包含请求 ID、方法、路径、状态码、耗时和可选用户 ID
+- 不记录 Cookie、密码、Session Token 或请求体
+- API 请求超过 500ms 记录警告
+- 数据库查询或事务超过 `SLOW_QUERY_MS` 记录慢查询警告
+- 响应头返回 `x-request-id`，便于日志关联
+
 ## PostgreSQL 数据模型
 
-初始迁移位于：
+迁移文件：
 
 ```text
 server/src/database/postgres-migrations/001_initial.sql
@@ -107,41 +118,19 @@ server/src/database/postgres-migrations/001_initial.sql
 
 主要表：
 
-```text
-users
-- id UUID PRIMARY KEY
-- email TEXT
-- email_key TEXT UNIQUE
-- password_hash TEXT
-- created_at TIMESTAMPTZ
+- `users`
+- `sessions`
+- `habits`
+- `completions`
 
-sessions
-- id UUID PRIMARY KEY
-- user_id UUID REFERENCES users(id) ON DELETE CASCADE
-- token_hash CHAR(64) UNIQUE
-- expires_at TIMESTAMPTZ
-- created_at TIMESTAMPTZ
-- last_seen_at TIMESTAMPTZ
+约束与索引：
 
-habits
-- id UUID PRIMARY KEY
-- user_id UUID REFERENCES users(id) ON DELETE CASCADE
-- name TEXT
-- name_key TEXT
-- created_at TIMESTAMPTZ
-- UNIQUE(user_id, name_key)
-
-completions
-- habit_id UUID REFERENCES habits(id) ON DELETE CASCADE
-- date DATE
-- completed_at TIMESTAMPTZ
-- PRIMARY KEY(habit_id, date)
-```
-
-索引：
-
-- `idx_habits_user_created_at`
+- `users.email_key` 唯一
+- `sessions.token_hash` 唯一
+- `habits(user_id, name_key)` 联合唯一
+- 删除用户/习惯时通过外键级联删除关联记录
 - `idx_completions_date`
+- `idx_habits_user_created_at`
 - `idx_sessions_user_id`
 - `idx_sessions_expires_at`
 
@@ -159,25 +148,16 @@ completions
 | PUT | `/api/completions/:date/:habitId` | 标记完成，幂等 |
 | DELETE | `/api/completions/:date/:habitId` | 取消完成，幂等 |
 
-错误格式：
-
-```json
-{
-  "error": {
-    "code": "UNAUTHENTICATED",
-    "message": "请先登录"
-  }
-}
-```
-
 ## 数据迁移说明
 
-旧 SQLite 数据已迁移到 PostgreSQL，一次性导入脚本和 SQLite 运行时代码已经归档到本地 `backups/` 目录，不再参与应用运行。
+旧 SQLite 数据已经迁移到 PostgreSQL：
 
-- 用户、密码哈希、习惯和完成记录保留原 ID
+- 用户：1
+- 习惯：1
+- 完成记录：2
 - Session 不迁移，切换数据库后需要重新登录
-- 旧 SQLite/JSON 备份保留在 `backups/2026-12-19-stage1`
-- 恢复和校验信息见备份目录中的 `README.txt` 与 `manifest.json`
+- 旧 SQLite、JSON、导入脚本和前端本地存储实现已归档到 `backups/2026-12-19-stage1`
+- 运行代码中只保留 PostgreSQL 数据路径
 
 ## 环境变量
 
@@ -189,10 +169,24 @@ completions
 - `PORT`：API 端口，默认 `3000`
 - `CORS_ORIGIN`：允许的前端来源，多个值用逗号分隔
 - `COOKIE_SECURE`：生产环境应设为 `true`
+- `TRUST_PROXY`：反向代理层数，例如 `1`
+- `SLOW_QUERY_MS`：慢查询阈值，默认 `200`
 
 前端：
 
 - `VITE_API_BASE_URL`：API 基础地址，默认 `http://localhost:3000/api`
+
+## CI
+
+`.github/workflows/ci.yml` 在 GitHub Actions 中运行：
+
+1. PostgreSQL 17 Service Container
+2. `pnpm install --frozen-lockfile`
+3. `pnpm typecheck`
+4. `pnpm test`
+5. `pnpm build`
+
+后端测试只使用 `habit_tracker_test`，不会操作生产数据库。
 
 ## 验证
 
@@ -202,10 +196,11 @@ pnpm test
 pnpm build
 ```
 
-后端端到端测试使用独立的 `habit_tracker_test` 数据库，并在每个测试前清空表数据，不会操作生产库。
+## 部署前待办
 
-## 当前阶段说明
-
-- 已使用 PostgreSQL 作为唯一运行数据库
-- 已支持多用户、Session 登录和用户数据隔离
-- 下一步将进行 React Router 改造、前端旧存储清理、日志、健康检查和部署配置
+- 选择托管平台与自定义域名
+- 为前后端配置同一主域名或 `/api` 反向代理
+- 配置 HTTPS、`COOKIE_SECURE=true` 和精确 `CORS_ORIGIN`
+- 在发布流程中执行 `db:migrate`
+- 配置托管平台 Secrets 与自动部署
+- 配置 Vercel/Netlify/Nginx 的 SPA fallback

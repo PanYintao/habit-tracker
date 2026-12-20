@@ -11,10 +11,14 @@ function shouldUseSsl(value: string | undefined): false | { rejectUnauthorized: 
 @Injectable()
 export class PostgresDatabase implements OnModuleDestroy {
   private readonly logger = new Logger(PostgresDatabase.name);
+  private readonly slowQueryThresholdMs: number;
   readonly pool: Pool;
 
   constructor(configService: ConfigService) {
     const connectionString = configService.getOrThrow<string>("DATABASE_URL");
+    this.slowQueryThresholdMs = Number(
+      configService.get<string>("SLOW_QUERY_MS") ?? 200,
+    );
 
     this.pool = new Pool({
       connectionString,
@@ -29,17 +33,24 @@ export class PostgresDatabase implements OnModuleDestroy {
     });
   }
 
-  query<T extends QueryResultRow>(
+  async query<T extends QueryResultRow>(
     text: string,
     values: unknown[] = [],
   ): Promise<QueryResult<T>> {
-    return this.pool.query<T>(text, values);
+    const startedAt = performance.now();
+
+    try {
+      return await this.pool.query<T>(text, values);
+    } finally {
+      this.logSlowQuery(text, performance.now() - startedAt);
+    }
   }
 
   async transaction<T>(
     operation: (client: PoolClient) => Promise<T>,
   ): Promise<T> {
     const client = await this.pool.connect();
+    const startedAt = performance.now();
 
     try {
       await client.query("BEGIN");
@@ -51,10 +62,30 @@ export class PostgresDatabase implements OnModuleDestroy {
       throw error;
     } finally {
       client.release();
+      const durationMs = Math.round(performance.now() - startedAt);
+
+      if (durationMs >= this.slowQueryThresholdMs) {
+        this.logger.warn(
+          JSON.stringify({ event: "slow_transaction", durationMs }),
+        );
+      }
     }
   }
 
   async onModuleDestroy(): Promise<void> {
     await this.pool.end();
+  }
+
+  private logSlowQuery(sql: string, durationMs: number): void {
+    if (durationMs < this.slowQueryThresholdMs) return;
+
+    const normalizedSql = sql.replace(/\s+/g, " ").trim().slice(0, 240);
+    this.logger.warn(
+      JSON.stringify({
+        event: "slow_query",
+        durationMs: Math.round(durationMs),
+        sql: normalizedSql,
+      }),
+    );
   }
 }

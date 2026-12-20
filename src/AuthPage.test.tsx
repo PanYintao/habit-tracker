@@ -1,16 +1,29 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import AuthPage from "./AuthPage";
-import { authClient } from "./authClient";
+
+function renderAuthPage(
+  mode: "login" | "register",
+  onSubmit: (email: string, password: string) => Promise<{
+    id: string;
+    email: string;
+  }>,
+  onSuccess = vi.fn(),
+) {
+  return render(
+    <MemoryRouter>
+      <AuthPage mode={mode} onSubmit={onSubmit} onSuccess={onSuccess} />
+    </MemoryRouter>,
+  );
+}
 
 describe("AuthPage", () => {
-  it("logs in and reports the authenticated user", async () => {
-    const loginSpy = vi.spyOn(authClient, "login").mockResolvedValue({
-      id: "user-1",
-      email: "owner@example.com",
-    });
-    const onAuthenticated = vi.fn();
-    render(<AuthPage onAuthenticated={onAuthenticated} />);
+  it("submits credentials and reports the authenticated user", async () => {
+    const user = { id: "user-1", email: "owner@example.com" };
+    const onSubmit = vi.fn().mockResolvedValue(user);
+    const onSuccess = vi.fn();
+    renderAuthPage("login", onSubmit, onSuccess);
 
     fireEvent.change(screen.getByLabelText("邮箱"), {
       target: { value: "owner@example.com" },
@@ -21,22 +34,18 @@ describe("AuthPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "登录" }));
 
     await waitFor(() => {
-      expect(loginSpy).toHaveBeenCalledWith(
+      expect(onSubmit).toHaveBeenCalledWith(
         "owner@example.com",
         "habit-pass-2026",
       );
-      expect(onAuthenticated).toHaveBeenCalledWith({
-        id: "user-1",
-        email: "owner@example.com",
-      });
+      expect(onSuccess).toHaveBeenCalledWith(user);
     });
   });
 
   it("checks password confirmation before registering", async () => {
-    const registerSpy = vi.spyOn(authClient, "register");
-    render(<AuthPage onAuthenticated={vi.fn()} />);
+    const onSubmit = vi.fn();
+    renderAuthPage("register", onSubmit);
 
-    fireEvent.click(screen.getByRole("tab", { name: "注册" }));
     fireEvent.change(screen.getByLabelText("邮箱"), {
       target: { value: "new@example.com" },
     });
@@ -51,6 +60,6 @@ describe("AuthPage", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "两次输入的密码不一致",
     );
-    expect(registerSpy).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 });

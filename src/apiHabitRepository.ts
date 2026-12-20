@@ -91,10 +91,6 @@ export function createApiHabitRepository({
   }
 
   return {
-    getSource() {
-      return "remote" as const;
-    },
-
     listHabits() {
       return request<Habit[]>("/habits");
     },
